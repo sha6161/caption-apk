@@ -29,10 +29,13 @@ import android.widget.TextView
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
-import org.json.JSONObject
-import org.vosk.Model
-import org.vosk.Recognizer
-import org.vosk.android.StorageService
+import com.k2fsa.sherpa.onnx.EndpointConfig
+import com.k2fsa.sherpa.onnx.EndpointRule
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OnlineModelConfig
+import com.k2fsa.sherpa.onnx.OnlineRecognizer
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 
 class CaptionService : Service() {
 
@@ -59,7 +62,8 @@ class CaptionService : Service() {
         MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMM"
     )
     private var sourceIndex = 0
-    private var model: Model? = null
+    @Volatile private var recognizer: OnlineRecognizer? = null
+    private var loading = false
     @Volatile private var capturing = false
     private var captureThread: Thread? = null
     @Volatile private var stopped = false
@@ -76,7 +80,7 @@ class CaptionService : Service() {
         override fun run() {
             // Close the sentence after a short pause so captions don't pile up
             if (currentZh.isNotEmpty() && partialZh.isEmpty() &&
-                SystemClock.uptimeMillis() - lastFinalAt > 1200
+                SystemClock.uptimeMillis() - lastFinalAt > 700
             ) commitBlock()
             if (!stopped) handler.postDelayed(this, 300)
         }
@@ -99,7 +103,7 @@ class CaptionService : Service() {
         goForeground()
         running = true
         if (overlay == null) showOverlay()
-        if (model == null) loadModel()
+        if (recognizer == null && !loading) loadModel()
         handler.removeCallbacks(ticker)
         handler.post(ticker)
         return START_NOT_STICKY
@@ -227,23 +231,53 @@ class CaptionService : Service() {
         zhView.text = (currentZh + partialZh).takeLast(40)
     }
 
-    // ---------- Offline recognition (Vosk) ----------
+    // ---------- Offline recognition (sherpa-onnx) ----------
 
     private fun loadModel() {
-        setStatus("Loading Chinese model (first time ~20 s)…")
-        StorageService.unpack(this, "model-cn", "model",
-            { m ->
-                model = m
-                if (!stopped) startCapture()
-            },
-            { e -> setStatus("Model error: ${e.message}") })
+        loading = true
+        setStatus("Loading Chinese speech model…")
+        Thread {
+            try {
+                val dir = "asr-zh"
+                val config = OnlineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
+                    modelConfig = OnlineModelConfig(
+                        transducer = OnlineTransducerModelConfig(
+                            encoder = "$dir/encoder.int8.onnx",
+                            decoder = "$dir/decoder.onnx",
+                            joiner = "$dir/joiner.int8.onnx",
+                        ),
+                        tokens = "$dir/tokens.txt",
+                        modelType = "zipformer2",
+                        numThreads = 4,
+                    ),
+                    endpointConfig = EndpointConfig(
+                        rule1 = EndpointRule(false, 2.0f, 0.0f),
+                        rule2 = EndpointRule(true, 0.8f, 0.0f),
+                        rule3 = EndpointRule(false, 0.0f, 12.0f),
+                    ),
+                    enableEndpoint = true,
+                    decodingMethod = "modified_beam_search",
+                    maxActivePaths = 4,
+                )
+                val r = OnlineRecognizer(assets, config)
+                handler.post {
+                    loading = false
+                    if (stopped) { r.release(); return@post }
+                    recognizer = r
+                    startCapture()
+                }
+            } catch (e: Throwable) {
+                handler.post { loading = false; setStatus("Model error: ${e.message}") }
+            }
+        }.start()
     }
 
     private fun clean(t: String) = t.replace(" ", "").trim()
 
     private fun startCapture() {
         stopCapture()
-        val m = model ?: return
+        val r = recognizer ?: return
         val (src, name) = sources[sourceIndex]
         capturing = true
         captureThread = Thread {
@@ -265,14 +299,15 @@ class CaptionService : Service() {
                 handler.post { setStatus("Mic source $name not available – tap to switch") }
                 return@Thread
             }
-            val recognizer = try {
-                Recognizer(m, SAMPLE_RATE.toFloat())
+            val stream = try {
+                r.createStream()
             } catch (e: Exception) {
                 rec.release()
                 handler.post { setStatus("Recognizer error: ${e.message}") }
                 return@Thread
             }
             val buf = ShortArray(chunk)
+            val samples = FloatArray(chunk)
             var silentMs = 0L
             var lastUi = 0L
             var lastPartial = ""
@@ -307,16 +342,17 @@ class CaptionService : Service() {
                         handler.post { setStatus(msg) }
                     }
 
-                    if (recognizer.acceptWaveForm(buf, n)) {
-                        val text = clean(JSONObject(recognizer.result).optString("text"))
+                    for (i in 0 until n) samples[i] = buf[i] / 32768f
+                    stream.acceptWaveform(if (n == chunk) samples else samples.copyOf(n), SAMPLE_RATE)
+                    while (r.isReady(stream)) r.decode(stream)
+                    val text = clean(r.getResult(stream).text)
+                    if (r.isEndpoint(stream)) {
+                        r.reset(stream)
                         lastPartial = ""
                         if (text.isNotEmpty()) handler.post { onFinal(text) }
-                    } else {
-                        val p = clean(JSONObject(recognizer.partialResult).optString("partial"))
-                        if (p.isNotEmpty() && p != lastPartial) {
-                            lastPartial = p
-                            handler.post { onPartial(p) }
-                        }
+                    } else if (text.isNotEmpty() && text != lastPartial) {
+                        lastPartial = text
+                        handler.post { onPartial(text) }
                     }
                 }
             } catch (e: Exception) {
@@ -324,7 +360,7 @@ class CaptionService : Service() {
             } finally {
                 runCatching { rec.stop() }
                 rec.release()
-                recognizer.close()
+                stream.release()
             }
         }.apply { start() }
     }
@@ -395,7 +431,8 @@ class CaptionService : Service() {
         running = false
         handler.removeCallbacksAndMessages(null)
         stopCapture()
-        model?.close()
+        recognizer?.release()
+        recognizer = null
         translator.close()
         overlay?.let { runCatching { wm.removeView(it) } }
         overlay = null
