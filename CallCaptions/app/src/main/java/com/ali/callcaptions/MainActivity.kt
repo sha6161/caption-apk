@@ -39,6 +39,8 @@ class MainActivity : Activity() {
     private var translator: Translator? = null
     private var modelReady = false
     private var downloading = false
+    private lateinit var preview: TextView
+    private lateinit var lookRows: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,6 +111,23 @@ class MainActivity : Activity() {
         root.addView(cap, lp())
         root.addView(space(16))
 
+        // ---- Caption look card
+        val look = card()
+        look.addView(text("🎨  Caption look", 19f, bold = true))
+        look.addView(space(4))
+        look.addView(text("Also on the caption box: tap ⚙. Drag the box to place it anywhere.", 13f, Ui.MUTED))
+        look.addView(space(12))
+        preview = text("Hello, how are you?", 18f, bold = true).apply {
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        look.addView(preview, lp())
+        look.addView(space(12))
+        lookRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        look.addView(lookRows, lp())
+        root.addView(look, lp())
+        root.addView(space(16))
+        buildLook()
+
         // ---- Voice translator card
         val tr = card()
         tr.addView(text("🗣  Voice translator", 19f, bold = true))
@@ -128,7 +147,7 @@ class MainActivity : Activity() {
         root.addView(text(
             "Tips\n• On calls, use loudspeaker so the mic hears the other person.\n" +
                 "• Tap the green status line on the caption box to switch microphone source.\n" +
-                "• Drag the caption box by its top bar.",
+                "• For best English detection with a strong accent, the translator's “English only” mode is the safest.",
             13f, Ui.MUTED
         ))
 
@@ -145,6 +164,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        buildLook()
     }
 
     private fun refresh() {
@@ -159,6 +179,60 @@ class MainActivity : Activity() {
         startBtn.background = if (running) gradient(Ui.RED, Ui.ZH_B, 28) else gradient(Ui.ACCENT_A, Ui.ACCENT_B, 28)
         if (!callMode && status.text.isEmpty())
             status.text = "Turn on call mode to caption WhatsApp / WeChat calls."
+    }
+
+    private fun option(label: String, on: Boolean, click: () -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 14f
+        gravity = Gravity.CENTER
+        setTextColor(if (on) Color.WHITE else Ui.TEXT)
+        typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD)
+        background = if (on) gradient(Ui.ACCENT_A, Ui.ACCENT_B, 16)
+        else rounded(Color.argb(22, 255, 255, 255), 16, Color.argb(50, 255, 255, 255))
+        setPadding(dp(10), dp(9), dp(10), dp(9))
+        setOnClickListener { click(); buildLook() }
+    }
+
+    private fun row(vararg views: TextView) = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        views.forEachIndexed { i, v ->
+            if (i > 0) addView(space(1), LinearLayout.LayoutParams(dp(8), 1))
+            addView(v, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+    }
+
+    /** Size, position and see-through options; changes apply to the running captions at once. */
+    private fun buildLook() {
+        val clear = CaptionStyle.transparent(this)
+        val pos = CaptionStyle.position(this)
+        preview.textSize = 18f * CaptionStyle.size(this)
+        preview.background = if (clear) rounded(Color.argb(30, 255, 255, 255), 14)
+        else rounded(Color.argb(215, 12, 16, 32), 14, Color.argb(90, 124, 92, 255))
+        if (clear) preview.setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
+        else preview.setShadowLayer(0f, 0f, 0f, 0)
+
+        lookRows.removeAllViews()
+        lookRows.addView(text("Text size  ·  ${CaptionStyle.sizeLabel(this)}", 13f, Ui.MUTED))
+        lookRows.addView(space(6))
+        lookRows.addView(row(
+            option("A−  Smaller", false) { CaptionStyle.smaller(this) },
+            option("A+  Bigger", false) { CaptionStyle.bigger(this) },
+        ), lp())
+        lookRows.addView(space(12))
+        lookRows.addView(text("Position", 13f, Ui.MUTED))
+        lookRows.addView(space(6))
+        lookRows.addView(row(
+            option("Top", pos == CaptionStyle.TOP) { CaptionStyle.setPosition(this, CaptionStyle.TOP) },
+            option("Middle", pos == CaptionStyle.MIDDLE) { CaptionStyle.setPosition(this, CaptionStyle.MIDDLE) },
+            option("Bottom", pos == CaptionStyle.BOTTOM) { CaptionStyle.setPosition(this, CaptionStyle.BOTTOM) },
+        ), lp())
+        lookRows.addView(space(12))
+        lookRows.addView(text("Background", 13f, Ui.MUTED))
+        lookRows.addView(space(6))
+        lookRows.addView(row(
+            option("◼ Solid", !clear) { CaptionStyle.setTransparent(this, false) },
+            option("◑ Clear", clear) { CaptionStyle.setTransparent(this, true) },
+        ), lp())
     }
 
     private fun setChip(v: TextView, label: String, color: Int) {
