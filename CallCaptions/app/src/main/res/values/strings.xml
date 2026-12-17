@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_desc">Lets Call Captions keep listening through the microphone during voice and video calls, so it can show live English captions. It does not read your screen.</string>
+</resources>
