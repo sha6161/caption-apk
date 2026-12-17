@@ -50,7 +50,7 @@ class VoiceOut(context: Context, private val onSpeaking: (Boolean) -> Unit) {
             model = OfflineTtsModelConfig(
                 matcha = OfflineTtsMatchaModelConfig(
                     acousticModel = "$d/model-steps-3.onnx",
-                    vocoder = "vocos-22khz-univ.onnx",
+                    vocoder = "hifigan_v2.onnx",
                     lexicon = "$d/lexicon.txt",
                     tokens = "$d/tokens.txt",
                 ),
