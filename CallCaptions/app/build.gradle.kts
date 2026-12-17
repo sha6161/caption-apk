@@ -11,9 +11,16 @@ android {
         applicationId = "com.ali.callcaptions"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3-sherpa"
+        versionCode = 4
+        versionName = "0.4-sherpa"
         ndk { abiFilters += listOf("arm64-v8a") }
+    }
+    signingConfigs {
+        getByName("debug") {
+            // Old-style (v1) signature too, so every installer finds one
+            enableV1Signing = true
+            enableV2Signing = true
+        }
     }
     buildTypes {
         release { isMinifyEnabled = false }
