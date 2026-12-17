@@ -19,7 +19,11 @@ class SpeechListener(
     private val continuous: Boolean,
     private val lang: String = "", // "" = auto, "zh" or "en" to force
     private val cb: Callback,
+    private val pauseSec: Float = if (continuous) 0.35f else 0.9f,
+    private val maxSpeechSec: Float = if (continuous) 8f else 25f,
 ) {
+    /** While true the mic audio is ignored (e.g. while the app itself is talking). */
+    @Volatile var paused = false
     interface Callback {
         fun onLevel(level: Int, muted: Boolean) {}
         fun onPartial(r: AsrEngine.Result) {}
@@ -73,8 +77,7 @@ class SpeechListener(
             return
         }
         val vad = try {
-            if (continuous) AsrEngine.newVad(context, maxSpeech = 8f, minSilence = 0.35f)
-            else AsrEngine.newVad(context, maxSpeech = 25f, minSilence = 0.9f)
+            AsrEngine.newVad(context, maxSpeech = maxSpeechSec, minSilence = pauseSec)
         } catch (e: Throwable) {
             rec.release()
             post { cb.onError("VAD error: ${e.message}"); cb.onStopped() }
@@ -102,6 +105,13 @@ class SpeechListener(
             while (running) {
                 val n = rec.read(shorts, 0, chunk)
                 if (n <= 0) { Thread.sleep(50); continue }
+                if (paused) {
+                    if (buf.size > 0 || speech) {
+                        buf.clear(); offset = 0; speech = false; lastPartial = ""
+                        vad.reset()
+                    }
+                    continue
+                }
 
                 // level + muted detection
                 var sum = 0.0
