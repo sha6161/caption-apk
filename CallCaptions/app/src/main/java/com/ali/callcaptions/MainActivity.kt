@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.speech.SpeechRecognizer
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -36,7 +35,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Call Captions (test)"
+            text = "Call Captions"
             textSize = 24f
         })
         root.addView(TextView(this).apply {
@@ -56,6 +55,12 @@ class MainActivity : Activity() {
         root.addView(status)
 
         root.addView(Button(this).apply {
+            text = "Turn on call mode (needed for WhatsApp/WeChat calls)"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        })
+        root.addView(Button(this).apply {
             text = "Start captions"
             setOnClickListener { nextStep() }
         })
@@ -72,11 +77,14 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        status.text = when {
+        val callMode = (Settings.Secure.getString(
+            contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: "").contains(packageName)
+        val modeLine = if (callMode) "Call mode: ON ✓" else
+            "Call mode: OFF – tap 'Turn on call mode', open Call Captions and switch it on."
+        status.text = modeLine + "\n" + when {
             CaptionService.running -> "Captions are running."
-            !SpeechRecognizer.isRecognitionAvailable(this) ->
-                "No speech recognition service found. Install/update the Google app."
-            else -> "Ready. Tap Start captions."
+            else -> "Ready. Tap Start captions.\nTip: test first without a call — play a Chinese video on another device."
         }
     }
 
