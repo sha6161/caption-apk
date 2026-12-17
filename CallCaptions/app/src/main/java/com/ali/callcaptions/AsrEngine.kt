@@ -9,6 +9,9 @@ import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.SpokenLanguageIdentification
+import com.k2fsa.sherpa.onnx.SpokenLanguageIdentificationConfig
+import com.k2fsa.sherpa.onnx.SpokenLanguageIdentificationWhisperConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 
@@ -24,6 +27,8 @@ object AsrEngine {
     }
 
     @Volatile private var recognizer: OfflineRecognizer? = null
+    @Volatile private var lid: SpokenLanguageIdentification? = null
+    private val lidLock = Any()
     private var baseConfig: OfflineRecognizerConfig? = null
     private var currentLang = ""
     private var loading = false
@@ -56,6 +61,16 @@ object AsrEngine {
                 )
                 recognizer = OfflineRecognizer(assets, config)
                 baseConfig = config
+                // Second opinion on the language (Whisper). Optional: captions still work without it.
+                lid = runCatching {
+                    SpokenLanguageIdentification(assets, SpokenLanguageIdentificationConfig(
+                        whisper = SpokenLanguageIdentificationWhisperConfig(
+                            encoder = "lid/tiny-encoder.int8.onnx",
+                            decoder = "lid/tiny-decoder.onnx",
+                        ),
+                        numThreads = 2,
+                    ))
+                }.getOrNull()
                 null
             } catch (e: Throwable) {
                 e.message ?: e.toString()
@@ -107,6 +122,52 @@ object AsrEngine {
             } finally {
                 s.release()
             }
+        }
+    }
+
+    /**
+     * Recognise a finished sentence. With lang = "" the language is decided by two models:
+     * SenseVoice's own guess plus Whisper language ID, which is much better at telling
+     * accented English (Pakistani, Indian, Chinese-accented…) apart from Chinese.
+     */
+    fun recognizeFinal(samples: FloatArray, lang: String = ""): Result {
+        if (lang.isNotEmpty()) return recognize(samples, lang)
+        val auto = recognize(samples, "")
+        if (auto.text.isEmpty()) return auto
+        // Japanese kana in the output means SenseVoice misheard (often accented English), not Chinese
+        val kana = auto.text.any { it in '\u3040'..'\u30ff' }
+        val svZh = !kana && (auto.text.any { isCjk(it) } || auto.lang.contains("zh") || auto.lang.contains("yue"))
+        val heard = detect(samples)
+        val seconds = samples.size.toFloat() / SAMPLE_RATE
+        val zh = when (heard) {
+            "zh", "yue" -> true
+            // South-Asian languages: accented English is often heard as these; never Chinese
+            "ur", "hi", "pa", "sd", "ps", "bn", "ne", "mr", "gu" -> false
+            // Whisper is unreliable on very short clips, so trust it only from ~1.2 s
+            "en" -> svZh && seconds < 1.2f
+            "" -> svZh
+            else -> svZh
+        }
+        val want = if (zh) "zh" else "en"
+        if (zh == svZh) return Result(auto.text, "<|$want|>")
+        val fixed = recognize(samples, want)
+        return if (fixed.text.isEmpty()) auto else Result(fixed.text, "<|$want|>")
+    }
+
+    /** Whisper language ID ("en", "zh", "ur", …) or "" if unavailable. */
+    fun detect(samples: FloatArray): String {
+        val l = lid ?: return ""
+        if (samples.size < SAMPLE_RATE / 4) return ""
+        return synchronized(lidLock) {
+            runCatching {
+                val s = l.createStream()
+                try {
+                    s.acceptWaveform(samples, SAMPLE_RATE)
+                    l.compute(s).trim()
+                } finally {
+                    s.release()
+                }
+            }.getOrDefault("")
         }
     }
 
