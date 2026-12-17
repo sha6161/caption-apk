@@ -63,10 +63,24 @@ class CaptionService : Service() {
     @Volatile private var capturing = false
     private var captureThread: Thread? = null
     @Volatile private var stopped = false
-    private var utterance = 0
-    private var lastPartialTranslate = 0L
+    // Live caption state
+    private var blockId = 0
+    private var currentZh = ""      // finished pieces of the sentence being spoken
+    private var partialZh = ""      // words still being recognised
+    private var lastFinalAt = 0L
     private var liveEn = ""
+    private var translating = false
+    private var pendingTranslate = false
     private val history = ArrayDeque<String>()
+    private val ticker = object : Runnable {
+        override fun run() {
+            // Close the sentence after a short pause so captions don't pile up
+            if (currentZh.isNotEmpty() && partialZh.isEmpty() &&
+                SystemClock.uptimeMillis() - lastFinalAt > 1200
+            ) commitBlock()
+            if (!stopped) handler.postDelayed(this, 300)
+        }
+    }
 
     private val translator = Translation.getClient(
         TranslatorOptions.Builder()
@@ -86,6 +100,8 @@ class CaptionService : Service() {
         running = true
         if (overlay == null) showOverlay()
         if (model == null) loadModel()
+        handler.removeCallbacks(ticker)
+        handler.post(ticker)
         return START_NOT_STICKY
     }
 
@@ -208,6 +224,7 @@ class CaptionService : Service() {
         val lines = history.toMutableList()
         if (liveEn.isNotBlank()) lines += liveEn
         enView.text = lines.takeLast(3).joinToString("\n")
+        zhView.text = (currentZh + partialZh).takeLast(40)
     }
 
     // ---------- Offline recognition (Vosk) ----------
@@ -233,7 +250,7 @@ class CaptionService : Service() {
             val minBuf = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
             )
-            val chunk = SAMPLE_RATE / 5 // 200 ms of samples
+            val chunk = SAMPLE_RATE / 10 // 100 ms of samples
             val rec = try {
                 AudioRecord(
                     src, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
@@ -326,35 +343,51 @@ class CaptionService : Service() {
 
     private fun onPartial(zh: String) {
         if (stopped) return
-        zhView.text = zh
-        val now = SystemClock.uptimeMillis()
-        if (now - lastPartialTranslate > 500) {
-            lastPartialTranslate = now
-            translate(zh, utterance, final = false)
-        }
+        partialZh = zh
+        requestTranslate()
     }
 
     private fun onFinal(zh: String) {
         if (stopped) return
-        zhView.text = zh
-        translate(zh, utterance, final = true)
-        utterance++
-        liveEn = ""
+        currentZh += zh
+        partialZh = ""
+        lastFinalAt = SystemClock.uptimeMillis()
+        if (currentZh.length >= 28) commitBlock() else requestTranslate()
     }
 
-    private fun translate(zh: String, id: Int, final: Boolean) {
+    // Translate the whole sentence so far (better context, live updates)
+    private fun requestTranslate() {
+        val text = currentZh + partialZh
+        renderEnglish()
+        if (text.isBlank()) return
+        if (translating) { pendingTranslate = true; return }
+        translating = true
+        val id = blockId
+        translator.translate(text)
+            .addOnSuccessListener { en ->
+                if (!stopped && id == blockId) { liveEn = en; renderEnglish() }
+            }
+            .addOnFailureListener { setStatus("Translate error: ${it.message}") }
+            .addOnCompleteListener {
+                translating = false
+                if (pendingTranslate && !stopped) { pendingTranslate = false; requestTranslate() }
+            }
+    }
+
+    // Sentence finished: translate it once more in full and move it up
+    private fun commitBlock() {
+        val zh = currentZh
+        currentZh = ""
+        blockId++
+        liveEn = ""
+        if (zh.isBlank()) return
         translator.translate(zh)
             .addOnSuccessListener { en ->
                 if (stopped) return@addOnSuccessListener
-                if (final) {
-                    history.addLast(en)
-                    while (history.size > 3) history.removeFirst()
-                } else if (id == utterance) {
-                    liveEn = en
-                }
+                history.addLast(en)
+                while (history.size > 2) history.removeFirst()
                 renderEnglish()
             }
-            .addOnFailureListener { setStatus("Translate error: ${it.message}") }
     }
 
     override fun onDestroy() {
