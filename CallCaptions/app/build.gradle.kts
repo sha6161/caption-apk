@@ -11,8 +11,9 @@ android {
         applicationId = "com.ali.callcaptions"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2-offline"
+        versionCode = 3
+        versionName = "0.3-sherpa"
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
     buildTypes {
         release { isMinifyEnabled = false }
@@ -22,10 +23,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    androidResources { noCompress += listOf("onnx") }
 }
 
 dependencies {
     implementation("com.google.mlkit:translate:17.0.3")
-    implementation("com.alphacephei:vosk-android:0.3.47@aar")
-    implementation("net.java.dev.jna:jna:5.13.0@aar")
+    // sherpa-onnx speech engine (downloaded into app/libs by the build workflow)
+    implementation(files("libs/sherpa-onnx.aar"))
 }
