@@ -44,6 +44,7 @@ class CaptionService : Service(), SpeechListener.Callback {
     private lateinit var lines: LinearLayout
     private lateinit var box: LinearLayout
     private lateinit var styleBtn: TextView
+    private lateinit var controls: LinearLayout
     private var transparent = false
     private var shownAny = false
 
@@ -180,11 +181,25 @@ class CaptionService : Service(), SpeechListener.Callback {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun circle(c: Int) = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(c) }
+    private val scale get() = CaptionStyle.size(this)
+
+    private fun pill(label: String, on: Boolean = false, click: () -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 13f
+        typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        setPadding(dp(11), dp(6), dp(11), dp(6))
+        background = GradientDrawable().apply {
+            setColor(if (on) Color.argb(200, 124, 92, 255) else Color.argb(120, 0, 0, 0))
+            cornerRadius = dp(14).toFloat()
+        }
+        setOnClickListener { click() }
+    }
 
     private fun showOverlay() {
         wm = getSystemService(WindowManager::class.java)
 
-        transparent = getSharedPreferences("cc", android.content.Context.MODE_PRIVATE).getBoolean("transparent", false)
         box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(12))
@@ -199,20 +214,19 @@ class CaptionService : Service(), SpeechListener.Callback {
         statusView = TextView(this).apply {
             text = "Starting…"
             textSize = 12f
+            maxLines = 1
             setTextColor(Color.parseColor("#9AA3C7"))
             setPadding(dp(8), 0, 0, 0)
             setOnClickListener { switchSource() }
         }
         header.addView(statusView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         styleBtn = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
+            text = "⚙"
+            textSize = 17f
             setTextColor(Color.WHITE)
-            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setPadding(dp(12), dp(2), dp(8), dp(2))
             setOnClickListener {
-                transparent = !transparent
-                getSharedPreferences("cc", android.content.Context.MODE_PRIVATE).edit().putBoolean("transparent", transparent).apply()
-                applyStyle()
+                controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         }
         header.addView(styleBtn)
@@ -220,9 +234,17 @@ class CaptionService : Service(), SpeechListener.Callback {
             text = "✕"
             textSize = 16f
             setTextColor(Color.WHITE)
-            setPadding(dp(12), dp(2), dp(4), dp(2))
+            setPadding(dp(10), dp(2), dp(4), dp(2))
             setOnClickListener { stopSelf() }
         })
+
+        // Hidden control row: size, position, look
+        controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(0, dp(8), 0, dp(2))
+        }
 
         lines = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -235,6 +257,10 @@ class CaptionService : Service(), SpeechListener.Callback {
         })
 
         box.addView(header)
+        box.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(controls)
+        })
         box.addView(lines)
 
         params = WindowManager.LayoutParams(
@@ -243,43 +269,98 @@ class CaptionService : Service(), SpeechListener.Callback {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP
-            y = dp(120)
-            horizontalMargin = 0.03f
-        }
+        ).apply { horizontalMargin = 0.03f }
+        placeBox()
 
+        // Drag the box up/down by its top bar or the caption text; the spot is remembered.
         var startY = 0
         var touchY = 0f
-        header.setOnTouchListener { _, e ->
+        var moved = false
+        val drag = View.OnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { startY = params.y; touchY = e.rawY; true }
+                MotionEvent.ACTION_DOWN -> {
+                    val loc = IntArray(2); box.getLocationOnScreen(loc)
+                    params.gravity = Gravity.TOP
+                    params.y = loc[1] - statusBar()
+                    startY = params.y; touchY = e.rawY; moved = false
+                    false
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    params.y = (startY + (e.rawY - touchY)).toInt().coerceAtLeast(0)
-                    wm.updateViewLayout(box, params); true
+                    if (kotlin.math.abs(e.rawY - touchY) > dp(6)) moved = true
+                    if (moved) {
+                        params.y = (startY + (e.rawY - touchY)).toInt().coerceAtLeast(0)
+                        wm.updateViewLayout(box, params)
+                    }
+                    moved
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (moved) CaptionStyle.setCustomY(this, params.y)
+                    moved
                 }
                 else -> false
             }
         }
+        header.setOnTouchListener(drag)
+        header.isClickable = true
+        lines.setOnTouchListener(drag)
+        lines.isClickable = true
 
+        CaptionStyle.onChange = { if (!stopped) applyStyle() }
         applyStyle()
         wm.addView(box, params)
         overlay = box
     }
 
-    /** Solid dark card, or see-through with shadowed text. */
+    private fun statusBar(): Int {
+        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+        return if (id > 0) resources.getDimensionPixelSize(id) else 0
+    }
+
+    private fun placeBox() {
+        when (CaptionStyle.position(this)) {
+            CaptionStyle.TOP -> { params.gravity = Gravity.TOP; params.y = dp(40) }
+            CaptionStyle.MIDDLE -> { params.gravity = Gravity.CENTER_VERTICAL; params.y = 0 }
+            CaptionStyle.BOTTOM -> { params.gravity = Gravity.BOTTOM; params.y = dp(110) }
+            else -> {
+                params.gravity = Gravity.TOP
+                val y = CaptionStyle.customY(this)
+                params.y = if (y >= 0) y else dp(120)
+            }
+        }
+    }
+
+    private fun buildControls() {
+        controls.removeAllViews()
+        val gap = { controls.addView(View(this), LinearLayout.LayoutParams(dp(6), 1)) }
+        controls.addView(pill("A−") { CaptionStyle.smaller(this) }); gap()
+        controls.addView(TextView(this).apply {
+            text = CaptionStyle.sizeLabel(this@CaptionService)
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            shadow(this)
+        }); gap()
+        controls.addView(pill("A+") { CaptionStyle.bigger(this) }); gap(); gap()
+        val pos = CaptionStyle.position(this)
+        controls.addView(pill("Top", pos == CaptionStyle.TOP) { CaptionStyle.setPosition(this, CaptionStyle.TOP) }); gap()
+        controls.addView(pill("Middle", pos == CaptionStyle.MIDDLE) { CaptionStyle.setPosition(this, CaptionStyle.MIDDLE) }); gap()
+        controls.addView(pill("Bottom", pos == CaptionStyle.BOTTOM) { CaptionStyle.setPosition(this, CaptionStyle.BOTTOM) }); gap(); gap()
+        controls.addView(pill(if (transparent) "◑ Clear" else "◼ Solid", transparent) {
+            CaptionStyle.setTransparent(this, !transparent)
+        })
+    }
+
+    /** Solid dark card, or see-through with shadowed text. Also size and position. */
     private fun applyStyle() {
+        transparent = CaptionStyle.transparent(this)
         box.background = if (transparent) null else GradientDrawable().apply {
             setColor(Color.argb(215, 12, 16, 32))
             cornerRadius = dp(20).toFloat()
             setStroke(dp(1), Color.argb(90, 124, 92, 255))
         }
-        styleBtn.text = if (transparent) "◑ Clear" else "◼ Solid"
-        styleBtn.background = GradientDrawable().apply {
-            setColor(Color.argb(if (transparent) 110 else 45, 0, 0, 0))
-            cornerRadius = dp(12).toFloat()
-        }
         shadow(statusView)
+        buildControls()
+        placeBox()
+        if (overlay != null) runCatching { wm.updateViewLayout(box, params) }
         render()
     }
 
@@ -314,7 +395,7 @@ class CaptionService : Service(), SpeechListener.Callback {
                 row.addView(tag("中文 → EN", Color.parseColor("#FB923C")))
                 row.addView(TextView(this).apply {
                     text = l.src
-                    textSize = 13f
+                    textSize = 13f * scale
                     setTextColor(Color.parseColor(if (transparent) "#E5E7F5" else "#B7BDD9"))
                     maxLines = 2
                     shadow(this)
@@ -327,7 +408,7 @@ class CaptionService : Service(), SpeechListener.Callback {
 
     private fun tag(s: String, c: Int) = TextView(this).apply {
         text = s
-        textSize = 10f
+        textSize = 10f * maxOf(1f, scale * 0.85f)
         setTextColor(c)
         typeface = Typeface.DEFAULT_BOLD
         shadow(this)
@@ -335,7 +416,7 @@ class CaptionService : Service(), SpeechListener.Callback {
 
     private fun big(s: String) = TextView(this).apply {
         text = s
-        textSize = 18f
+        textSize = 18f * scale
         setTextColor(Color.WHITE)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         maxLines = 3
@@ -345,6 +426,7 @@ class CaptionService : Service(), SpeechListener.Callback {
     override fun onDestroy() {
         stopped = true
         running = false
+        CaptionStyle.onChange = null
         listener?.stopAndWait()
         listener = null
         translator.close()
