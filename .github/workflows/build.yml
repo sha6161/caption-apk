@@ -19,13 +19,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
-      - name: Add offline Chinese speech model
+      - name: Add sherpa-onnx engine and Chinese speech model
         run: |
-          curl -L -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip
-          unzip -q model.zip
-          mkdir -p app/src/main/assets/model-cn
-          cp -r vosk-model-small-cn-0.22/* app/src/main/assets/model-cn/
-          echo "cn-0.22-${{ github.run_number }}" > app/src/main/assets/model-cn/uuid
+          mkdir -p app/libs app/src/main/assets/asr-zh
+          curl -fL -o app/libs/sherpa-onnx.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+          curl -fL -o model.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30.tar.bz2
+          tar xjf model.tar.bz2
+          M=sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30
+          cp $M/encoder.int8.onnx $M/decoder.onnx $M/joiner.int8.onnx $M/tokens.txt app/src/main/assets/asr-zh/
+          ls -lh app/src/main/assets/asr-zh app/libs
       - run: gradle :app:assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk CallCaptions.apk
       - uses: softprops/action-gh-release@v2
