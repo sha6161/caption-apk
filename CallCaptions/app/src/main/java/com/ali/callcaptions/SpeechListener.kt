@@ -162,7 +162,7 @@ class SpeechListener(
                 while (!vad.empty()) {
                     val seg = vad.front().samples
                     vad.pop()
-                    val r = AsrEngine.recognize(seg, lang)
+                    val r = AsrEngine.recognizeFinal(seg, lang)
                     post { cb.onFinal(r) }
                     speech = false
                     lastPartial = ""
@@ -179,7 +179,7 @@ class SpeechListener(
                 if (!continuous && running) {
                     val waited = SystemClock.uptimeMillis() - startedAt
                     if (finishNow || (!heardAnything && waited > 10_000) || waited > 30_000) {
-                        val r = if (speech) AsrEngine.recognize(buf.slice(speechStart, buf.size), lang)
+                        val r = if (speech) AsrEngine.recognizeFinal(buf.slice(speechStart, buf.size), lang)
                         else AsrEngine.Result("", "")
                         post { cb.onFinal(r) }
                         running = false
