@@ -13,14 +13,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
 import android.os.Build
-import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaRecorder
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -30,6 +29,10 @@ import android.widget.TextView
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
+import org.json.JSONObject
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.StorageService
 
 class CaptionService : Service() {
 
@@ -37,6 +40,7 @@ class CaptionService : Service() {
         @Volatile var running = false
         private const val CHANNEL = "captions"
         private const val ACTION_STOP = "com.ali.callcaptions.STOP"
+        private const val SAMPLE_RATE = 16000
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -47,12 +51,20 @@ class CaptionService : Service() {
     private lateinit var zhView: TextView
     private lateinit var enView: TextView
 
-    private var recognizer: SpeechRecognizer? = null
-    private var stopped = false
+    private val sources = listOf(
+        MediaRecorder.AudioSource.VOICE_RECOGNITION to "VOICE_RECOGNITION",
+        MediaRecorder.AudioSource.MIC to "MIC",
+        MediaRecorder.AudioSource.UNPROCESSED to "UNPROCESSED",
+        MediaRecorder.AudioSource.CAMCORDER to "CAMCORDER",
+        MediaRecorder.AudioSource.VOICE_COMMUNICATION to "VOICE_COMM"
+    )
+    private var sourceIndex = 0
+    private var model: Model? = null
+    @Volatile private var capturing = false
+    private var captureThread: Thread? = null
+    @Volatile private var stopped = false
     private var utterance = 0
     private var lastPartialTranslate = 0L
-    private var lastLevelUpdate = 0L
-    private var peakLevel = 0f
     private var liveEn = ""
     private val history = ArrayDeque<String>()
 
@@ -73,7 +85,7 @@ class CaptionService : Service() {
         goForeground()
         running = true
         if (overlay == null) showOverlay()
-        if (recognizer == null) startRecognizer()
+        if (model == null) loadModel()
         return START_NOT_STICKY
     }
 
@@ -127,8 +139,9 @@ class CaptionService : Service() {
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         statusView = TextView(this).apply {
             text = "Starting…"
-            textSize = 12f
+            textSize = 13f
             setTextColor(Color.parseColor("#8BC34A"))
+            setOnClickListener { switchSource() }
         }
         val close = TextView(this).apply {
             text = "  ✕  "
@@ -197,43 +210,136 @@ class CaptionService : Service() {
         enView.text = lines.takeLast(3).joinToString("\n")
     }
 
-    // ---------- Speech recognition loop ----------
+    // ---------- Offline recognition (Vosk) ----------
 
-    private fun startRecognizer() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setStatus("No speech recognizer. Install/update the Google app.")
-            return
-        }
-        recognizer?.destroy()
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(listener)
-        }
-        listen()
+    private fun loadModel() {
+        setStatus("Loading Chinese model (first time ~20 s)…")
+        StorageService.unpack(this, "model-cn", "model",
+            { m ->
+                model = m
+                if (!stopped) startCapture()
+            },
+            { e -> setStatus("Model error: ${e.message}") })
     }
 
-    private fun listen() {
+    private fun clean(t: String) = t.replace(" ", "").trim()
+
+    private fun startCapture() {
+        stopCapture()
+        val m = model ?: return
+        val (src, name) = sources[sourceIndex]
+        capturing = true
+        captureThread = Thread {
+            val minBuf = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+            )
+            val chunk = SAMPLE_RATE / 5 // 200 ms of samples
+            val rec = try {
+                AudioRecord(
+                    src, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, chunk * 2) * 2
+                )
+            } catch (e: Exception) {
+                handler.post { setStatus("Mic error ($name): ${e.message} – tap to switch") }
+                return@Thread
+            }
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                handler.post { setStatus("Mic source $name not available – tap to switch") }
+                return@Thread
+            }
+            val recognizer = try {
+                Recognizer(m, SAMPLE_RATE.toFloat())
+            } catch (e: Exception) {
+                rec.release()
+                handler.post { setStatus("Recognizer error: ${e.message}") }
+                return@Thread
+            }
+            val buf = ShortArray(chunk)
+            var silentMs = 0L
+            var lastUi = 0L
+            var lastPartial = ""
+            try {
+                rec.startRecording()
+                while (capturing) {
+                    val n = rec.read(buf, 0, buf.size)
+                    if (n <= 0) {
+                        handler.post { setStatus("Mic read error $n ($name) – tap to switch") }
+                        Thread.sleep(300)
+                        continue
+                    }
+                    var sum = 0.0
+                    var allZero = true
+                    for (i in 0 until n) {
+                        val v = buf[i].toDouble()
+                        if (v != 0.0) allZero = false
+                        sum += v * v
+                    }
+                    val rms = Math.sqrt(sum / n)
+                    val db = if (rms > 0) 20 * Math.log10(rms / 32768.0) else -100.0
+                    val level = ((db + 70) * 100 / 70).toInt().coerceIn(0, 100)
+                    silentMs = if (allZero) silentMs + n * 1000L / SAMPLE_RATE else 0L
+
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastUi > 300) {
+                        lastUi = now
+                        val msg = if (silentMs > 2000)
+                            "⚠ Mic muted by phone ($name) – tap to switch"
+                        else
+                            "Listening · $name · mic $level  (tap to switch)"
+                        handler.post { setStatus(msg) }
+                    }
+
+                    if (recognizer.acceptWaveForm(buf, n)) {
+                        val text = clean(JSONObject(recognizer.result).optString("text"))
+                        lastPartial = ""
+                        if (text.isNotEmpty()) handler.post { onFinal(text) }
+                    } else {
+                        val p = clean(JSONObject(recognizer.partialResult).optString("partial"))
+                        if (p.isNotEmpty() && p != lastPartial) {
+                            lastPartial = p
+                            handler.post { onPartial(p) }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                handler.post { setStatus("Capture error: ${e.message}") }
+            } finally {
+                runCatching { rec.stop() }
+                rec.release()
+                recognizer.close()
+            }
+        }.apply { start() }
+    }
+
+    private fun stopCapture() {
+        capturing = false
+        captureThread?.join(1000)
+        captureThread = null
+    }
+
+    private fun switchSource() {
+        sourceIndex = (sourceIndex + 1) % sources.size
+        setStatus("Switching to ${sources[sourceIndex].second}…")
+        startCapture()
+    }
+
+    private fun onPartial(zh: String) {
         if (stopped) return
+        zhView.text = zh
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPartialTranslate > 500) {
+            lastPartialTranslate = now
+            translate(zh, utterance, final = false)
+        }
+    }
+
+    private fun onFinal(zh: String) {
+        if (stopped) return
+        zhView.text = zh
+        translate(zh, utterance, final = true)
         utterance++
         liveEn = ""
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "zh-CN")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-        }
-        try {
-            recognizer?.startListening(intent)
-        } catch (e: Exception) {
-            setStatus("Start error: ${e.message}")
-            restartSoon(1000)
-        }
-    }
-
-    private fun restartSoon(ms: Long) {
-        handler.removeCallbacksAndMessages(null)
-        handler.postDelayed({ listen() }, ms)
     }
 
     private fun translate(zh: String, id: Int, final: Boolean) {
@@ -243,7 +349,6 @@ class CaptionService : Service() {
                 if (final) {
                     history.addLast(en)
                     while (history.size > 3) history.removeFirst()
-                    if (id == utterance) liveEn = ""
                 } else if (id == utterance) {
                     liveEn = en
                 }
@@ -252,83 +357,12 @@ class CaptionService : Service() {
             .addOnFailureListener { setStatus("Translate error: ${it.message}") }
     }
 
-    private val listener = object : RecognitionListener {
-        override fun onReadyForSpeech(p: Bundle?) { peakLevel = 0f; setStatus("Listening… mic 0") }
-        override fun onBeginningOfSpeech() {}
-        override fun onBufferReceived(b: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onEvent(t: Int, p: Bundle?) {}
-
-        override fun onRmsChanged(rms: Float) {
-            // rms is roughly -2..10. Show it so we can see whether call audio reaches the mic.
-            if (rms > peakLevel) peakLevel = rms
-            val now = SystemClock.uptimeMillis()
-            if (now - lastLevelUpdate > 300) {
-                lastLevelUpdate = now
-                val level = ((peakLevel + 2) * 10).toInt().coerceIn(0, 120)
-                setStatus("Listening… mic $level")
-                peakLevel = 0f
-            }
-        }
-
-        override fun onPartialResults(b: Bundle?) {
-            val zh = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (zh.isNullOrBlank()) return
-            zhView.text = zh
-            val now = SystemClock.uptimeMillis()
-            if (now - lastPartialTranslate > 500) {
-                lastPartialTranslate = now
-                translate(zh, utterance, final = false)
-            }
-        }
-
-        override fun onResults(b: Bundle?) {
-            val zh = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (!zh.isNullOrBlank()) {
-                zhView.text = zh
-                translate(zh, utterance, final = true)
-            }
-            restartSoon(100)
-        }
-
-        override fun onError(code: Int) {
-            when (code) {
-                SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> restartSoon(100)
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                    recognizer?.cancel(); restartSoon(500)
-                }
-                SpeechRecognizer.ERROR_CLIENT -> {
-                    handler.postDelayed({ startRecognizer() }, 500)
-                }
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
-                    setStatus("Mic permission denied for speech service.")
-                else -> {
-                    setStatus("Error ${errorName(code)} – retrying")
-                    restartSoon(1500)
-                }
-            }
-        }
-    }
-
-    private fun errorName(code: Int) = when (code) {
-        SpeechRecognizer.ERROR_AUDIO -> "AUDIO (mic blocked?)"
-        SpeechRecognizer.ERROR_NETWORK -> "NETWORK"
-        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "NETWORK_TIMEOUT"
-        SpeechRecognizer.ERROR_SERVER -> "SERVER"
-        10 -> "TOO_MANY_REQUESTS"
-        11 -> "SERVER_DISCONNECTED"
-        12 -> "LANGUAGE_NOT_SUPPORTED"
-        13 -> "LANGUAGE_UNAVAILABLE"
-        else -> code.toString()
-    }
-
     override fun onDestroy() {
         stopped = true
         running = false
         handler.removeCallbacksAndMessages(null)
-        recognizer?.destroy()
-        recognizer = null
+        stopCapture()
+        model?.close()
         translator.close()
         overlay?.let { runCatching { wm.removeView(it) } }
         overlay = null
