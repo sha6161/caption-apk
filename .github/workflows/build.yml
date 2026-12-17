@@ -19,6 +19,13 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+      - name: Add offline Chinese speech model
+        run: |
+          curl -L -o model.zip https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip
+          unzip -q model.zip
+          mkdir -p app/src/main/assets/model-cn
+          cp -r vosk-model-small-cn-0.22/* app/src/main/assets/model-cn/
+          echo "cn-0.22-${{ github.run_number }}" > app/src/main/assets/model-cn/uuid
       - run: gradle :app:assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk CallCaptions.apk
       - uses: softprops/action-gh-release@v2
