@@ -42,6 +42,10 @@ class CaptionService : Service(), SpeechListener.Callback {
     private lateinit var statusView: TextView
     private lateinit var dot: View
     private lateinit var lines: LinearLayout
+    private lateinit var box: LinearLayout
+    private lateinit var styleBtn: TextView
+    private var transparent = false
+    private var shownAny = false
 
     private val sources = listOf(
         MediaRecorder.AudioSource.VOICE_RECOGNITION to "Voice",
@@ -180,14 +184,10 @@ class CaptionService : Service(), SpeechListener.Callback {
     private fun showOverlay() {
         wm = getSystemService(WindowManager::class.java)
 
-        val box = LinearLayout(this).apply {
+        transparent = getSharedPreferences("cc", android.content.Context.MODE_PRIVATE).getBoolean("transparent", false)
+        box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(12))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(215, 12, 16, 32))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.argb(90, 124, 92, 255))
-            }
         }
 
         val header = LinearLayout(this).apply {
@@ -204,6 +204,18 @@ class CaptionService : Service(), SpeechListener.Callback {
             setOnClickListener { switchSource() }
         }
         header.addView(statusView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        styleBtn = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            setOnClickListener {
+                transparent = !transparent
+                getSharedPreferences("cc", android.content.Context.MODE_PRIVATE).edit().putBoolean("transparent", transparent).apply()
+                applyStyle()
+            }
+        }
+        header.addView(styleBtn)
         header.addView(TextView(this).apply {
             text = "✕"
             textSize = 16f
@@ -250,8 +262,30 @@ class CaptionService : Service(), SpeechListener.Callback {
             }
         }
 
+        applyStyle()
         wm.addView(box, params)
         overlay = box
+    }
+
+    /** Solid dark card, or see-through with shadowed text. */
+    private fun applyStyle() {
+        box.background = if (transparent) null else GradientDrawable().apply {
+            setColor(Color.argb(215, 12, 16, 32))
+            cornerRadius = dp(20).toFloat()
+            setStroke(dp(1), Color.argb(90, 124, 92, 255))
+        }
+        styleBtn.text = if (transparent) "◑ Clear" else "◼ Solid"
+        styleBtn.background = GradientDrawable().apply {
+            setColor(Color.argb(if (transparent) 110 else 45, 0, 0, 0))
+            cornerRadius = dp(12).toFloat()
+        }
+        shadow(statusView)
+        render()
+    }
+
+    private fun shadow(t: TextView) {
+        if (transparent) t.setShadowLayer(dp(3).toFloat(), 0f, dp(1).toFloat(), Color.BLACK)
+        else t.setShadowLayer(0f, 0f, 0f, 0)
     }
 
     private fun setStatus(s: String) {
@@ -260,9 +294,11 @@ class CaptionService : Service(), SpeechListener.Callback {
 
     private fun render() {
         if (!::lines.isInitialized) return
-        lines.removeAllViews()
         val all = history.toMutableList()
         live?.let { all += it }
+        if (all.isEmpty() && !shownAny) return
+        shownAny = true
+        lines.removeAllViews()
         all.forEachIndexed { i, l ->
             val isLive = l === live
             val faded = !isLive && i < all.size - 1
@@ -279,8 +315,9 @@ class CaptionService : Service(), SpeechListener.Callback {
                 row.addView(TextView(this).apply {
                     text = l.src
                     textSize = 13f
-                    setTextColor(Color.parseColor("#B7BDD9"))
+                    setTextColor(Color.parseColor(if (transparent) "#E5E7F5" else "#B7BDD9"))
                     maxLines = 2
+                    shadow(this)
                 })
                 if (l.en.isNotEmpty()) row.addView(big(l.en))
             }
@@ -293,6 +330,7 @@ class CaptionService : Service(), SpeechListener.Callback {
         textSize = 10f
         setTextColor(c)
         typeface = Typeface.DEFAULT_BOLD
+        shadow(this)
     }
 
     private fun big(s: String) = TextView(this).apply {
@@ -301,6 +339,7 @@ class CaptionService : Service(), SpeechListener.Callback {
         setTextColor(Color.WHITE)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         maxLines = 3
+        shadow(this)
     }
 
     override fun onDestroy() {
