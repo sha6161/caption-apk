@@ -113,7 +113,16 @@ class TranslatorActivity : Activity() {
             modes.addView(c)
             modes.addView(space(1), LinearLayout.LayoutParams(dp(8), 1))
         }
-        root.addView(modes)
+        modes.addView(space(1), LinearLayout.LayoutParams(0, 1, 1f))
+        modes.addView(chip("🗑 Clear", Ui.MUTED).apply {
+            textSize = 13f
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            setOnClickListener { clearChat() }
+        })
+        root.addView(android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(modes)
+        })
         root.addView(space(10))
 
         // Conversation
@@ -154,7 +163,7 @@ class TranslatorActivity : Activity() {
         root.addView(micBtn, LinearLayout.LayoutParams(-1, dp(72)))
 
         setContentView(root)
-        setMode("")
+        setMode(getSharedPreferences("cc", MODE_PRIVATE).getString("trMode", "") ?: "")
 
         voice = VoiceOut(this) { on ->
             speaking = on
@@ -199,6 +208,7 @@ class TranslatorActivity : Activity() {
 
     private fun setMode(m: String) {
         mode = m
+        getSharedPreferences("cc", MODE_PRIVATE).edit().putString("trMode", m).apply()
         modeChips.forEach { (k, v) ->
             val on = k == m
             v.setTextColor(if (on) Color.WHITE else Ui.MUTED)
@@ -286,6 +296,12 @@ class TranslatorActivity : Activity() {
                     t.text = out
                     t.visibility = View.VISIBLE
                     box.setOnClickListener { voice?.speak(out, target) }
+                    box.setOnLongClickListener {
+                        val cm = getSystemService(android.content.ClipboardManager::class.java)
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("translation", out))
+                        android.widget.Toast.makeText(this@TranslatorActivity, "Translation copied", android.widget.Toast.LENGTH_SHORT).show()
+                        true
+                    }
                     scrollDown()
                     ready[seq] = out to target
                     flushSpeech()
@@ -298,6 +314,13 @@ class TranslatorActivity : Activity() {
         }
 
         override fun onError(msg: String) { status.text = msg }
+    }
+
+    private fun clearChat() {
+        voice?.stopAll()
+        list.removeAllViews()
+        liveBox = null
+        list.addView(emptyHint)
     }
 
     /** Speak finished translations strictly in the order they were said. */
