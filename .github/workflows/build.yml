@@ -16,9 +16,14 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
+      - name: Model tools
+        run: pip install onnx==1.23.2 onnxruntime==1.29.0
       - name: Add sherpa-onnx engine, SenseVoice model and VAD
         run: |
           mkdir -p app/libs app/src/main/assets/sv
@@ -28,14 +33,26 @@ jobs:
           M=sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17
           cp $M/model.int8.onnx $M/tokens.txt app/src/main/assets/sv/
           curl -fL -o app/src/main/assets/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
+          rm -rf $M sv.tar.bz2
           ls -lh app/src/main/assets app/src/main/assets/sv app/libs
+      - name: Add language detector (Whisper tiny, slimmed)
+        run: |
+          mkdir -p app/src/main/assets/lid
+          curl -fL -o w.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-tiny.tar.bz2
+          tar xjf w.tar.bz2
+          W=sherpa-onnx-whisper-tiny
+          cp $W/tiny-encoder.int8.onnx app/src/main/assets/lid/
+          python tools/shrink_whisper.py $W/tiny-decoder.int8.onnx app/src/main/assets/lid/tiny-decoder.onnx
+          rm -rf $W w.tar.bz2
+          ls -lh app/src/main/assets/lid
       - name: Add offline Chinese voice
         run: |
           mkdir -p app/src/main/assets/tts-zh
           curl -fL -o tts.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-baker.tar.bz2
           tar xjf tts.tar.bz2
           T=matcha-icefall-zh-baker
-          cp $T/model-steps-3.onnx $T/lexicon.txt $T/tokens.txt $T/phone.fst $T/date.fst $T/number.fst app/src/main/assets/tts-zh/
+          python tools/quantize.py $T/model-steps-3.onnx app/src/main/assets/tts-zh/model-steps-3.onnx
+          cp $T/lexicon.txt $T/tokens.txt $T/phone.fst $T/date.fst $T/number.fst app/src/main/assets/tts-zh/
           curl -fL -o app/src/main/assets/hifigan_v2.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/hifigan_v2.onnx
           rm -rf $T tts.tar.bz2
           ls -lh app/src/main/assets app/src/main/assets/tts-zh
