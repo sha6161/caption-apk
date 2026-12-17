@@ -11,8 +11,8 @@ android {
         applicationId = "com.ali.callcaptions"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1-test"
+        versionCode = 2
+        versionName = "0.2-offline"
     }
     buildTypes {
         release { isMinifyEnabled = false }
@@ -26,4 +26,6 @@ android {
 
 dependencies {
     implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.alphacephei:vosk-android:0.3.47@aar")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
 }
