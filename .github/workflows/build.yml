@@ -29,6 +29,16 @@ jobs:
           cp $M/model.int8.onnx $M/tokens.txt app/src/main/assets/sv/
           curl -fL -o app/src/main/assets/silero_vad.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx
           ls -lh app/src/main/assets app/src/main/assets/sv app/libs
+      - name: Add offline Chinese voice
+        run: |
+          mkdir -p app/src/main/assets/tts-zh
+          curl -fL -o tts.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-baker.tar.bz2
+          tar xjf tts.tar.bz2
+          T=matcha-icefall-zh-baker
+          cp $T/model-steps-3.onnx $T/lexicon.txt $T/tokens.txt $T/phone.fst $T/date.fst $T/number.fst app/src/main/assets/tts-zh/
+          curl -fL -o app/src/main/assets/vocos-22khz-univ.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-22khz-univ.onnx
+          rm -rf $T tts.tar.bz2
+          ls -lh app/src/main/assets app/src/main/assets/tts-zh
       - run: gradle :app:assembleDebug
       - run: cp app/build/outputs/apk/debug/app-debug.apk CallCaptions.apk
       - uses: softprops/action-gh-release@v2
