@@ -36,7 +36,7 @@ jobs:
           tar xjf tts.tar.bz2
           T=matcha-icefall-zh-baker
           cp $T/model-steps-3.onnx $T/lexicon.txt $T/tokens.txt $T/phone.fst $T/date.fst $T/number.fst app/src/main/assets/tts-zh/
-          curl -fL -o app/src/main/assets/vocos-22khz-univ.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-22khz-univ.onnx
+          curl -fL -o app/src/main/assets/hifigan_v2.onnx https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/hifigan_v2.onnx
           rm -rf $T tts.tar.bz2
           ls -lh app/src/main/assets app/src/main/assets/tts-zh
       - run: gradle :app:assembleDebug
